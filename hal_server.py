@@ -472,6 +472,7 @@ DEFAULT_SETTINGS = {
     "ping_host": "1.1.1.1",
     "phone_port": 8765,
     "nut_host": "", "nut_port": 3493, "nut_ups": "",   # Network UPS Tools (blank host: not used)
+    "nut_ups2": "",                 # a second UPS on the same NUT server, shown alongside (blank: none)
     "denon_host": "",               # the Denon/Marantz amp the consoles go through (blank: HAL finds it himself)
     "ups_shutdown": False,          # shut the PC down when the UPS battery runs low
     "ups_shutdown_pct": 25, "ups_shutdown_min": 5,
@@ -545,7 +546,7 @@ def validate_settings(body: dict, current: dict) -> dict:
                 v = parse_hhmm(v)
             elif k == "brief_weekly" and v not in ("", *WEEKDAYS):
                 raise ValueError("Pick a day for the weekly summary.")
-            elif k == "nut_ups" and v and not re.fullmatch(r"[\w.\-]{1,64}", v):
+            elif k in ("nut_ups", "nut_ups2") and v and not re.fullmatch(r"[\w.\-]{1,64}", v):
                 raise ValueError("That UPS name doesn't look right.")
             s[k] = v
     if not s["ping_host"]:
@@ -1190,6 +1191,19 @@ def ups_from_battery(b) -> dict | None:
             "charging": bool(b.power_plugged) and b.percent < 99, "overload": False, "charge": float(b.percent),
             "runtime_s": secs, "load": None, "in_v": None, "out_v": None, "watts": None, "nominal_w": None,
             "battery_v": None, "test": "", "status": "OB" if not b.power_plugged else "OL"}
+
+
+def ups_short(u: dict) -> str:
+    """A short name for a UPS: its model without the maker ("CPS OM750ATLCD" -> "OM750ATLCD")."""
+    return (str(u.get("name") or "UPS").split() or ["UPS"])[-1]
+
+
+def ups2_txt(pw: dict) -> str:
+    """The second UPS for a one-line Power summary: " · OM750ATLCD 100%" (blank when there's none)."""
+    u = (pw or {}).get("ups2")
+    if not u:
+        return ""
+    return f" · {ups_short(u)} {'on battery ' if u.get('on_battery') else ''}{u.get('charge') or 0:.0f}%"
 
 
 # ==============================================================================
@@ -2058,7 +2072,9 @@ def recovery_title(key: str, issue: dict) -> str:
              "sig": "Defender is up to date again", "firewall": "The firewall is back on",
              "logons": "Failed sign-ins have stopped", "evdrive": "No drive errors in the last 7 days", "unexpected": "No unexpected shutdowns this week",
              "ups_rb": "The UPS battery is fine again", "ups_load": "UPS load is back to normal",
-             "ups_err": "The UPS is talking to me again", "fan": f"The {arg.split('|')[-1]} is spinning again",
+             "ups_err": "The UPS is talking to me again", "ups2_ob": "The second UPS is back on mains",
+             "ups2_rb": "The second UPS battery is fine again", "ups2_load": "The second UPS load is back to normal",
+             "ups2_err": "The second UPS is talking to me again", "fan": f"The {arg.split('|')[-1]} is spinning again",
              "vtemp": issue.get("title", "").replace(" is running hot", " has cooled down")}
     return fixed.get(kind, f"All clear: {title}")
 
@@ -2902,7 +2918,8 @@ def kuma_spike(g: list) -> tuple[list, int | None]:
 
 TV_WHY = {"cpu": "CPU BUSY", "cpu_temp": "CPU HOT", "ram": "MEMORY", "gpu": "GPU", "health": "DRIVE HEALTH",
           "dtemp": "DRIVE HOT", "fan": "FANS", "vtemp": "GPU HOT", "ups_ob": "ON BATTERY", "ups_rb": "UPS BATTERY",
-          "ups_load": "UPS LOAD", "ups_err": "UPS", "internet": "INTERNET DOWN", "router": "ROUTER", "loss": "PACKET LOSS",
+          "ups_load": "UPS LOAD", "ups_err": "UPS", "ups2_ob": "UPS 2 ON BATTERY",
+          "ups2_rb": "UPS 2 BATTERY", "ups2_load": "UPS 2 LOAD", "ups2_err": "UPS 2", "internet": "INTERNET DOWN", "router": "ROUTER", "loss": "PACKET LOSS",
           "dns": "DNS", "pihole": "PI-HOLE", "pihole_off": "PI-HOLE OFF", "defender": "DEFENDER", "firewall": "FIREWALL",
           "newdev": "NEW DEVICE", "pi_temp": "PI HOT", "pi_mem": "PI MEMORY"}
 
@@ -2938,14 +2955,15 @@ def tv_screen(st: dict) -> dict:
     up_txt = _dur(st.get("uptime")) + (f" · {upd} update{'s' if upd != 1 else ''}" if upd else " · restart due" if sec.get("pending_reboot") else "")
     full_keys = {i["key"].split(":", 1)[1] for i in issues if i["key"].startswith(("full:", "days:", "health:"))}
     drives = [{"mount": d["mount"].rstrip(":"), "pct": round(d["pct"]), "warn": d["mount"] in full_keys} for d in st["drives"]][:4]
-    pc_keys = ("cpu", "cpu_temp", "ram", "gpu", "full", "days", "health", "dtemp", "fan", "vtemp", "ups_ob", "ups_rb", "ups_load", "ups_err")
+    pc_keys = ("cpu", "cpu_temp", "ram", "gpu", "full", "days", "health", "dtemp", "fan", "vtemp", "ups_ob", "ups_rb", "ups_load", "ups_err",
+               "ups2_ob", "ups2_rb", "ups2_load", "ups2_err")
     pc = {"level": lvl(*pc_keys), "why": why(*pc_keys),
           "rows": [["CPU", f"{cpu.get('pct') or 0:.0f}%" + (f" · {cpu['temp']:.0f}°C" if cpu.get("temp") is not None else ""), lvl("cpu", "cpu_temp")],
                    ["GPU", (f"{g.get('util') or 0:.0f}%" + (f" · {g['temp']:.0f}°C" if g.get("temp") is not None else "")) if g else "—", lvl("gpu")],
                    ["Memory", f"{gb(mem.get('used'))} of {(mem.get('total') or 0) / 1073741824:.0f} GB", lvl("ram")],
                    ["Drives", "", lvl("full", "days", "health", "dtemp")],
-                   ["Power", ("On battery · " if ups.get("on_battery") else "Mains · ") + f"UPS {ups.get('charge') or 0:.0f}%" if ups else (pw.get("plan") or "Mains"),
-                    lvl("ups_ob", "ups_rb", "ups_load", "ups_err")]],
+                   ["Power", (("On battery · " if ups.get("on_battery") else "Mains · ") + f"UPS {ups.get('charge') or 0:.0f}%" if ups else (pw.get("plan") or "Mains")) + ups2_txt(pw),
+                    lvl("ups_ob", "ups_rb", "ups_load", "ups_err", "ups2_ob", "ups2_rb", "ups2_load", "ups2_err")]],
           "drives": drives}
     loss = n.get("loss")
     ph = st.get("pihole") or {}
@@ -3403,8 +3421,8 @@ def tv_details(hal) -> dict:
                   ["Video memory", f"{gbs(g.get('vram_used'))} of {(g.get('vram_total') or 0) / 1073741824:.0f} GB" if g.get("vram_total") else "—", "ok"],
                   ["Fans", " · ".join(f"{f['name'].replace(' fan', '')} {f['value']:.0f}" for f in fans[:2]) + " rpm" if fans else "—", "ok"]]},
         {"key": "DRIVES", "badge": "ALL HEALTHY" if not any(d["warn"] for d in drives) else "CHECK", "drives": drives,
-         "rows": [["Power", (("On battery · " if ups.get("on_battery") else "Mains · ") + f"UPS {ups.get('charge') or 0:.0f}%"
-                             + (f" · {ups['load']:.0f}% load" if ups.get("load") is not None else "")) if ups else (pw.get("plan") or "Mains"), sc["pc"]["rows"][4][2]],
+         "rows": [["Power", ((("On battery · " if ups.get("on_battery") else "Mains · ") + f"UPS {ups.get('charge') or 0:.0f}%"
+                             + (f" · {ups['load']:.0f}% load" if ups.get("load") is not None else "")) if ups else (pw.get("plan") or "Mains")) + ups2_txt(pw), sc["pc"]["rows"][4][2]],
                   ["Up for", _dur(st.get("uptime")) + (f" · {upd} update{'s' if upd != 1 else ''}" if upd else ""), "ok"]]}]}
     ph = st.get("pihole") or {}
     dfd = sec.get("defender") or {}
@@ -4271,6 +4289,8 @@ class Hal(FunMixin):
         self.updates: dict = {}
         self.ups: dict | None = None
         self.ups_error = ""
+        self.ups2: dict | None = None         # the second UPS (display and alerts only, never a shutdown)
+        self.ups2_error = ""
         self.cleanup: dict = {}
         self.ph: dict = {}                    # Pi-hole: what the last check found
         self.pihole: PiHole | None = None
@@ -4879,6 +4899,23 @@ class Hal(FunMixin):
             except Exception:
                 ups = None
         self._apply_ups(ups, err)
+        self.check_ups2()
+
+    def check_ups2(self) -> None:
+        s = self.settings
+        ups2, err = None, ""
+        if s.get("nut_host") and s.get("nut_ups2"):
+            try:
+                ups2 = ups_from_nut(nut_query(s["nut_host"], int(s.get("nut_port") or 3493), s["nut_ups2"]))
+            except (OSError, ValueError) as exc:
+                err = f"Can't reach the second UPS ({s['nut_ups2']}): {exc}"
+        now = time.time()
+        with self.lock:
+            prev = self.ups2
+            if ups2:
+                ups2["hist"] = ((prev or {}).get("hist") or [])[-719:] + [[now, ups2.get("charge"), ups2.get("load")]]   # 1 h at 5 s
+                ups2["since"] = prev.get("since", now) if prev and prev.get("on_battery") == ups2["on_battery"] else now
+            self.ups2, self.ups2_error = ups2, err
 
     def _apply_ups(self, ups: dict | None, err: str = "") -> None:
         now = time.time()
@@ -5240,6 +5277,18 @@ class Hal(FunMixin):
                 add("ups_load", "warning", "The UPS is overloaded", f"Load {ups.get('load') or 0:.0f}%.", "shield", 30)
         if self.ups_error:
             add("ups_err", "warning", "I've lost contact with the UPS", self.ups_error, "shield", 60)
+        u2 = self.ups2
+        if u2:
+            u2n = ups_short(u2)
+            if u2.get("on_battery") and not (ups and ups.get("on_battery")):
+                rt = f"{fmt_dur(u2['runtime_s'])} left" if u2.get("runtime_s") else f"{u2.get('charge') or 0:.0f}% battery"
+                add("ups2_ob", "critical", f"The {u2n} is running on battery", f"Its mains power is out. {rt}.", "shield")
+            if u2.get("replace"):
+                add("ups2_rb", "warning", f"The {u2n} battery needs replacing", "The UPS reports its battery is worn out.", "shield")
+            if u2.get("overload") or (u2.get("load") or 0) >= 85:
+                add("ups2_load", "warning", f"The {u2n} is overloaded", f"Load {u2.get('load') or 0:.0f}%.", "shield", 30)
+        if self.ups2_error:
+            add("ups2_err", "warning", "I've lost contact with the second UPS", self.ups2_error, "shield", 60)
         ph = self.ph
         if ph.get("found"):
             if ph.get("fails", 0) >= 2:
@@ -5407,7 +5456,10 @@ class Hal(FunMixin):
         if ups:
             ups["hist"] = [[round(t), c, l] for t, c, l in ups.get("hist", [])[::6]]
         outages = [p for p in self.power_log if now - p["t"] < 30 * 86400]
-        power = {"plan": plan, "ups": ups, "ups_error": self.ups_error, "outages_30d": len(outages),
+        ups2 = dict(self.ups2) if self.ups2 else None
+        if ups2:
+            ups2["hist"] = [[round(t), c, l] for t, c, l in ups2.get("hist", [])[::6]]
+        power = {"plan": plan, "ups": ups, "ups_error": self.ups_error, "ups2": ups2, "ups2_error": self.ups2_error, "outages_30d": len(outages),
                  "last_outage": outages[-1] if outages else None, "auto_shutdown": s["ups_shutdown"],
                  "shutdown_pct": s["ups_shutdown_pct"], "shutdown_min": s["ups_shutdown_min"], "shutdown_at": self.shutdown_at}
 
@@ -5433,9 +5485,9 @@ class Hal(FunMixin):
             {"id": "security", "name": "Security", "level": lvl({"defender", "sig", "firewall", "logons", "unexpected"}), "tab": "shield",
              "detail": ("Defender on" if dfd.get("rtp") else "Defender off" if dfd else "Checking…") +
                        (" · firewall on" if security["firewall"] and all(f["on"] for f in security["firewall"]) else "")},
-            {"id": "power", "name": "Power", "level": lvl({"ups_ob", "ups_rb", "ups_load", "ups_err"}), "tab": "shield",
-             "detail": (("On battery · " if ups["on_battery"] else "Mains · ") + f"UPS {ups.get('charge') or 0:.0f}%" +
-                        (f" · {ups['load']:.0f}% load" if ups.get("load") is not None else "")) if ups else (plan or "No UPS connected")},
+            {"id": "power", "name": "Power", "level": lvl({"ups_ob", "ups_rb", "ups_load", "ups_err", "ups2_ob", "ups2_rb", "ups2_load", "ups2_err"}), "tab": "shield",
+             "detail": ((("On battery · " if ups["on_battery"] else "Mains · ") + f"UPS {ups.get('charge') or 0:.0f}%" +
+                        (f" · {ups['load']:.0f}% load" if ups.get("load") is not None else "")) if ups else (plan or "No UPS connected")) + ups2_txt({"ups2": ups2})},
         ]
         ph = self.pihole_view()
         if ph["found"]:
@@ -5637,6 +5689,11 @@ def make_demo_hal(ups_mode: str = "online") -> Hal:
                "nominal_w": 865.0, "battery_v": 27.3, "test": "Done and passed", "status": "OL", "hist": hist, "since": now - 6 * 86400}
         hal.power_log = [{"t": now - 12 * 86400, "end": now - 12 * 86400 + 95}]
     hal.ups = ups
+    hal.ups2 = {"source": "NUT", "name": "CPS OM750ATLCD", "on_battery": ups_mode == "battery", "low": False, "replace": False,
+                "charging": False, "overload": False, "charge": 92.0 if ups_mode == "battery" else 100.0, "runtime_s": 3300,
+                "load": 4.0, "in_v": 0.0 if ups_mode == "battery" else 127.0, "out_v": 127.0, "watts": 17.0, "nominal_w": 420.0,
+                "battery_v": None, "test": "", "status": "OB" if ups_mode == "battery" else "OL",
+                "hist": [[t, 100.0, 4.0] for t, _c, _l in hist], "since": now - (240 if ups_mode == "battery" else 6 * 86400)}
     for t, lvl, title, msg in [
         (now - 2 * 3600, "warning", "Drive Z: is 92% full", "312 GB free, about 9 days left at this week's rate."),
         (now - 5 * 3600 + 41, "ok", "Jellyfin restarted", "I restarted Jellyfin automatically and it's answering again."),
@@ -6791,6 +6848,19 @@ function rDrives(){
   return x}
 
 /* ---------- Shield (security, network, power) ---------- */
+function ups2Card(){
+  const p=S.power,u=p.ups2;
+  if(!u)return p.ups2_error?'<div class="card warning"><h3>Second UPS '+pill('warning','NO CONTACT')+'</h3><p class="sub" style="font-family:inherit;line-height:1.5">'+esc(p.ups2_error)+'</p></div>':'';
+  const ch=u.charge,lvl=u.on_battery?(ch!=null&&ch<=30?'critical':'warning'):(u.replace?'warning':'ok');
+  const st=u.on_battery?'ON BATTERY':u.charging?'CHARGING':'ON MAINS';
+  const h=u.hist||[];
+  let x='<div class="card '+(lvl==='ok'?'':lvl)+'"><h3>'+esc(u.name)+' '+pill(lvl,st)+'</h3><div class="ups" style="margin-top:12px"><div class="batt"><i class="'+(ch!=null&&ch<30?'critical':ch!=null&&ch<60?'warning':'')+'" style="height:calc('+(ch||0)+'% - 8px)"></i><span>'+f0(ch,'%')+'</span></div><div style="flex:1;min-width:0">'+
+    '<div class="upsbig">'+(u.runtime_s!=null?dur(u.runtime_s):'—')+' <small>'+(u.on_battery?'left':'of backup')+'</small></div>'+
+    '<div class="kv">'+(u.load!=null?'<div>Load</div><div class="'+(u.load>=85?'c':'')+'">'+f0(u.load)+'%'+(u.watts?' · '+f0(u.watts)+' W':'')+'</div>':'')+
+    (u.in_v!=null?'<div>Input</div><div>'+f0(u.in_v)+' V</div>':'')+(u.out_v!=null?'<div>Output</div><div>'+f0(u.out_v)+' V</div>':'')+'</div></div></div>';
+  if(h.length>3)x+='<div class="sub" style="margin-top:10px">Battery and load, last hour</div>'+spark(h.map(r=>r[1]),'#34D399',100).replace('class="spark"','class="spark" style="height:34px"')+spark(h.map(r=>r[2]),'#60A5FA',100).replace('class="spark"','class="spark" style="height:34px;margin-top:-34px"');
+  x+='<div class="chips">'+(u.on_battery?'<span class="chip critical">On battery for '+dur(S.now-u.since)+'</span>':'')+(u.replace?'<span class="chip warning">Replace battery</span>':'')+(u.test?'<span class="chip">Self-test: '+esc(u.test)+'</span>':'')+'<span class="chip">Second UPS · display only</span></div></div>';
+  return x}
 function upsCard(){
   const p=S.power,u=p.ups;
   if(!u)return'<div class="card"><h3>UPS '+pill('off','NOT CONNECTED')+'</h3><p class="sub" style="font-family:inherit;line-height:1.5">'+(p.ups_error?esc(p.ups_error):'Plug the UPS into this PC by USB and I\'ll find it by myself. A UPS on Network UPS Tools (WinNUT, a NAS) can be added in Settings.')+'</p></div>';
@@ -6810,7 +6880,7 @@ function rShield(){
   const sc=S.security,n=S.net,p=S.power,d=sc.defender;
   let x=hdr('Shield');
   if(!S.windows)x+='<div class="alert info"><span class="s info"></span><span><b>Not a Windows PC</b><p>Defender, firewall and update checks only work on Windows.</p></span></div>';
-  x+='<div class="sec" style="margin-top:0"><span>POWER</span><span class="r">'+esc(p.plan||'')+'</span></div>'+upsCard();
+  x+='<div class="sec" style="margin-top:0"><span>POWER</span><span class="r">'+esc(p.plan||'')+'</span></div>'+upsCard()+ups2Card();
   const row=(lvl,title,sub,btn)=>'<div class="row"><span class="s '+lvl+'"></span><span class="t"><b>'+esc(title)+'</b><span>'+esc(sub)+'</span></span>'+(btn||'')+'</div>';
   x+='<div class="sec"><span>SECURITY</span>'+(sc.admin===false?'<span class="r" style="color:var(--amber)">RUN AS ADMIN FOR MORE</span>':'')+'</div><div class="list">';
   x+=row(d?(d.av===false||d.rtp===false?'critical':(d.sig_age>259200?'warning':'')):'off','Microsoft Defender',d?((d.rtp?'Real-time on':'Real-time OFF')+(d.sig_age!=null?' · definitions '+dur(d.sig_age)+' old':'')+(d.quick_age!=null?' · scanned '+dur(d.quick_age)+' ago':'')):(sc.av&&sc.av.length?sc.av.join(', '):'Checking…'),S.windows?'<button class="btn" data-act="defender_scan">Scan</button>':'');
@@ -6874,6 +6944,7 @@ async function openSettings(){
    '<div class="sec">ALERT LIMITS</div><div class="nums">'+num('cpu_temp_alert','CPU °C')+num('gpu_temp_alert','GPU °C')+num('cpu_alert','CPU load %')+num('ram_alert','Memory %')+num('drive_free_alert','Drive free % left')+num('drive_days_alert','Drive days left')+num('disk_temp_alert','Drive °C')+'<div><label class="f">Ping address</label><input class="field" data-k="ping_host" value="'+esc(s.ping_host)+'"></div></div>'+
    '<div class="sec">UPS</div><p class="hint" style="text-align:left;margin:0">A UPS plugged in by USB is found automatically. For Network UPS Tools, enter its address.</p>'+
    '<div class="nums"><div><label class="f">NUT address</label><input class="field" data-k="nut_host" placeholder="blank: USB" value="'+esc(s.nut_host)+'" autocapitalize="off"></div><div><label class="f">UPS name</label><input class="field" data-k="nut_ups" placeholder="first one" value="'+esc(s.nut_ups)+'" autocapitalize="off"></div></div>'+
+   '<div class="nums"><div><label class="f">Second UPS name</label><input class="field" data-k="nut_ups2" placeholder="none" value="'+esc(s.nut_ups2||'')+'" autocapitalize="off"></div></div>'+
    sw('ups_shutdown','Shut the PC down safely on low battery','A clean shutdown before the UPS runs dry')+
    '<div class="nums">'+num('ups_shutdown_pct','…at battery %')+num('ups_shutdown_min','…or minutes left')+'</div>'+
    '<button class="btn red wide" id="save" style="margin-top:18px">Save</button><button class="btn wide" id="cancel" style="margin-top:8px">Close</button>'+

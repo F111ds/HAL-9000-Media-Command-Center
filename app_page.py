@@ -948,6 +948,7 @@ function drawWall(){const w=$('wall');if(!w||w.classList.contains('hidden'))retu
   if(km&&km.found&&km.ok)x+=tile('UPTIME KUMA',km.down?km.down+' down':'all up',km.up+' of '+km.monitors.length,km.down?'var(--red2)':'var(--green)');
   if(full)x+=tile('FULLEST DRIVE',Math.round(full.pct)+'%',full.mount+' · '+fb(full.free,0)+' free',full.pct>=90?'var(--amber)':'');
   if(ups)x+=tile('POWER',ups.on_battery?'ON UPS':'MAINS',f0(ups.charge,'%')+' battery',ups.on_battery?'var(--red2)':'');
+  const u2=S&&S.power&&S.power.ups2;if(u2)x+=tile('UPS 2',u2.on_battery?'ON BATTERY':'MAINS',f0(u2.charge,'%')+' battery',u2.on_battery?'var(--red2)':'');
   x+='</div>';const iss=(S&&S.issues||[]).filter(i=>i.level!=='info').slice(0,3);
   if(iss.length)x+='<div class="wiss">'+iss.map(i=>'<div class="'+i.level+'">● '+esc(i.title)+'</div>').join('')+'</div>';
   w.innerHTML=x}
